@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "rubix-rubika"
+version = "0.1.0b0"
+description = "A simple Python library for Rubika bots"
+readme = "README.md"
+requires-python = ">=3.8"
+license = {text = "MIT"}
+
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Programming Language :: Python :: 3",
+]
+
+[tool.setuptools]
+packages = ["rubix"]
