@@ -2,16 +2,23 @@
 
 
 class RubixError(Exception):
-    """Base exception."""
+    """Base exception for all Rubix errors."""
 
 
 class NetworkError(RubixError):
-    """Network error."""
+    """Raised when a network request fails."""
 
 
 class APIError(RubixError):
-    """API error."""
+    """Raised when Rubika API returns an error."""
 
-    def __init__(self, message, response=None):
+    def __init__(
+        self,
+        message,
+        response=None,
+        status=None
+    ):
         super().__init__(message)
+
         self.response = response
+        self.status = status
