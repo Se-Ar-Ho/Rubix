@@ -5,8 +5,6 @@ import time
 import urllib.error
 import urllib.request
 
-from typing import Any, Callable, Dict, List, Optional
-
 from .errors import APIError, NetworkError
 from .models import Keyboard, Message, StartedEvent
 
@@ -170,6 +168,50 @@ class Bot:
 
         return self.call("sendMessage", payload)
 
+    def edit_message_text(
+        self,
+        chat_id,
+        message_id,
+        text
+    ):
+        """Edit the text of an existing message."""
+
+        if not chat_id:
+            raise ValueError("chat_id is required.")
+
+        if not message_id:
+            raise ValueError("message_id is required.")
+
+        return self.call(
+            "editMessageText",
+            {
+                "chat_id": str(chat_id),
+                "message_id": str(message_id),
+                "text": str(text)
+            }
+        )
+
+    def delete_message(
+        self,
+        chat_id,
+        message_id
+    ):
+        """Delete an existing message."""
+
+        if not chat_id:
+            raise ValueError("chat_id is required.")
+
+        if not message_id:
+            raise ValueError("message_id is required.")
+
+        return self.call(
+            "deleteMessage",
+            {
+                "chat_id": str(chat_id),
+                "message_id": str(message_id)
+            }
+        )
+
     # -------------------------
     # HANDLERS
     # -------------------------
@@ -251,7 +293,6 @@ class Bot:
         if not isinstance(update, dict):
             return
 
-        # General update handlers
         for handler in list(self._update_handlers):
             predicate = handler["filters"]
 
@@ -266,7 +307,6 @@ class Bot:
 
         update_type = update.get("type")
 
-        # StartedBot event
         if update_type == "StartedBot":
 
             event = StartedEvent(self, update)
@@ -280,7 +320,6 @@ class Bot:
 
             return
 
-        # NewMessage event
         if update_type != "NewMessage":
             return
 
