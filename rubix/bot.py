@@ -1,9 +1,14 @@
 """Rubix Bot."""
 
 import json
+import mimetypes
+import os
 import time
+import uuid
 import urllib.error
 import urllib.request
+
+from pathlib import Path
 
 from .errors import APIError, NetworkError
 from .models import Keyboard, Message, StartedEvent
@@ -18,7 +23,7 @@ class Bot:
         self,
         token: str,
         *,
-        timeout: int = 30,
+        timeout: int = 60,
         base_url: str = API_BASE
     ):
         if not token or not isinstance(token, str):
@@ -110,7 +115,7 @@ class Bot:
         return result
 
     # -------------------------
-    # API METHODS
+    # BASIC API METHODS
     # -------------------------
 
     def get_me(self):
@@ -168,19 +173,9 @@ class Bot:
 
         return self.call("sendMessage", payload)
 
-    def edit_message_text(
-        self,
-        chat_id,
-        message_id,
-        text
-    ):
-        """Edit the text of an existing message."""
-
-        if not chat_id:
-            raise ValueError("chat_id is required.")
-
-        if not message_id:
-            raise ValueError("message_id is required.")
+    def edit_message_text(self, chat_id, message_id, text):
+        if not chat_id or not message_id:
+            raise ValueError("chat_id and message_id are required.")
 
         return self.call(
             "editMessageText",
@@ -191,18 +186,9 @@ class Bot:
             }
         )
 
-    def delete_message(
-        self,
-        chat_id,
-        message_id
-    ):
-        """Delete an existing message."""
-
-        if not chat_id:
-            raise ValueError("chat_id is required.")
-
-        if not message_id:
-            raise ValueError("message_id is required.")
+    def delete_message(self, chat_id, message_id):
+        if not chat_id or not message_id:
+            raise ValueError("chat_id and message_id are required.")
 
         return self.call(
             "deleteMessage",
@@ -211,6 +197,378 @@ class Bot:
                 "message_id": str(message_id)
             }
         )
+
+    # -------------------------
+    # FILE UPLOAD
+    # -------------------------
+
+    def get_upload_url(self, media_type="File"):
+        allowed = (
+            "File",
+            "Image",
+            "Voice",
+            "Music",
+            "Gif",
+            "Video"
+        )
+
+        if media_type not in allowed:
+            raise ValueError(
+                f"Invalid media type. Choose one of: {allowed}"
+            )
+
+        result = self.call(
+            "requestSendFile",
+            {"type": media_type}
+        )
+
+        url = result.get("data", {}).get("upload_url")
+
+        if not url:
+            raise APIError(
+                "Upload URL was not returned by the API.",
+                result
+            )
+
+        return url
+
+    def upload_media_file(
+        self,
+        upload_url,
+        path,
+        file_name=None
+    ):
+        path = Path(path)
+
+        if not path.is_file():
+            raise FileNotFoundError(
+                f"File not found: {path}"
+            )
+
+        file_name = file_name or path.name
+
+        boundary = "----Rubix" + uuid.uuid4().hex
+
+        mime_type = (
+            mimetypes.guess_type(file_name)[0]
+            or "application/octet-stream"
+        )
+
+        with path.open("rb") as file:
+            file_data = file.read()
+
+        header = (
+            f"--{boundary}\r\n"
+            f'Content-Disposition: form-data; name="file"; '
+            f'filename="{file_name}"\r\n'
+            f"Content-Type: {mime_type}\r\n"
+            "\r\n"
+        ).encode("utf-8")
+
+        footer = (
+            f"\r\n--{boundary}--\r\n"
+        ).encode("utf-8")
+
+        body = header + file_data + footer
+
+        request = urllib.request.Request(
+            upload_url,
+            data=body,
+            headers={
+                "Content-Type": (
+                    f"multipart/form-data; boundary={boundary}"
+                ),
+                "Content-Length": str(len(body))
+            },
+            method="POST"
+        )
+
+        try:
+            with urllib.request.urlopen(
+                request,
+                timeout=self.timeout
+            ) as response:
+                raw = response.read().decode("utf-8")
+
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+            raise NetworkError(
+                f"Upload HTTP {exc.code}: {detail}"
+            ) from exc
+
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError
+        ) as exc:
+            raise NetworkError(
+                f"Upload failed: {exc}"
+            ) from exc
+
+        try:
+            result = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise APIError(
+                "Upload server returned invalid JSON."
+            ) from exc
+
+        if not isinstance(result, dict):
+            raise APIError(
+                "Unexpected upload response.",
+                result
+            )
+
+        if result.get("status") == "ERROR":
+            raise APIError(
+                result.get("message")
+                or "File upload failed.",
+                result
+            )
+
+        file_id = result.get("data", {}).get("file_id")
+
+        if not file_id:
+            raise APIError(
+                "Upload response did not contain file_id.",
+                result
+            )
+
+        return file_id
+
+    # -------------------------
+    # SEND UPLOADED FILE
+    # -------------------------
+
+    def _send_uploaded_file(
+        self,
+        chat_id,
+        file_id,
+        *,
+        caption=None,
+        reply_to_message_id=None,
+        disable_notification=False,
+        inline_keypad=None,
+        chat_keypad=None,
+        chat_keypad_type="None"
+    ):
+        payload = {
+            "chat_id": str(chat_id),
+            "file_id": str(file_id),
+            "text": caption,
+            "disable_notification": disable_notification,
+            "chat_keypad_type": chat_keypad_type
+        }
+
+        if inline_keypad is not None:
+            if isinstance(inline_keypad, Keyboard):
+                inline_keypad = inline_keypad.to_dict()
+
+            payload["inline_keypad"] = inline_keypad
+
+        if chat_keypad is not None:
+            payload["chat_keypad"] = chat_keypad
+
+        if reply_to_message_id is not None:
+            payload["reply_to_message_id"] = str(
+                reply_to_message_id
+            )
+
+        return self.call("sendFile", payload)
+
+    def send_file(
+        self,
+        chat_id,
+        path=None,
+        *,
+        file_id=None,
+        caption=None,
+        file_name=None,
+        reply_to_message_id=None,
+        disable_notification=False,
+        inline_keypad=None,
+        chat_keypad=None
+    ):
+        if path is not None:
+            path = Path(path)
+
+            if not file_name:
+                file_name = path.name
+
+            upload_url = self.get_upload_url("File")
+
+            file_id = self.upload_media_file(
+                upload_url,
+                path,
+                file_name
+            )
+
+        if not file_id:
+            raise ValueError(
+                "Either path or file_id must be provided."
+            )
+
+        return self._send_uploaded_file(
+            chat_id,
+            file_id,
+            caption=caption,
+            reply_to_message_id=reply_to_message_id,
+            disable_notification=disable_notification,
+            inline_keypad=inline_keypad,
+            chat_keypad=chat_keypad
+        )
+
+    def _send_media(
+        self,
+        media_type,
+        chat_id,
+        path=None,
+        *,
+        file_id=None,
+        caption=None,
+        file_name=None,
+        reply_to_message_id=None,
+        disable_notification=False
+    ):
+        if path is not None:
+            path = Path(path)
+
+            if not file_name:
+                file_name = path.name
+
+            upload_url = self.get_upload_url(media_type)
+
+            file_id = self.upload_media_file(
+                upload_url,
+                path,
+                file_name
+            )
+
+        if not file_id:
+            raise ValueError(
+                "Either path or file_id must be provided."
+            )
+
+        return self._send_uploaded_file(
+            chat_id,
+            file_id,
+            caption=caption,
+            reply_to_message_id=reply_to_message_id,
+            disable_notification=disable_notification
+        )
+
+    def send_image(self, chat_id, path=None, **kwargs):
+        return self._send_media(
+            "Image", chat_id, path, **kwargs
+        )
+
+    def send_video(self, chat_id, path=None, **kwargs):
+        return self._send_media(
+            "Video", chat_id, path, **kwargs
+        )
+
+    def send_music(self, chat_id, path=None, **kwargs):
+        return self._send_media(
+            "Music", chat_id, path, **kwargs
+        )
+
+    def send_voice(self, chat_id, path=None, **kwargs):
+        return self._send_media(
+            "Voice", chat_id, path, **kwargs
+        )
+
+    def send_gif(self, chat_id, path=None, **kwargs):
+        return self._send_media(
+            "Gif", chat_id, path, **kwargs
+        )
+
+    # -------------------------
+    # FILE DOWNLOAD
+    # -------------------------
+
+    def get_file_url(self, file_id):
+        if not file_id:
+            raise ValueError("file_id is required.")
+
+        result = self.call(
+            "getFile",
+            {"file_id": str(file_id)}
+        )
+
+        url = result.get("data", {}).get("download_url")
+
+        if not url:
+            raise APIError(
+                "Download URL was not returned by the API.",
+                result
+            )
+
+        return url
+
+    def download(
+        self,
+        file_id,
+        save_as=None,
+        *,
+        chunk_size=1024 * 256
+    ):
+        if chunk_size <= 0:
+            raise ValueError("chunk_size must be greater than zero.")
+
+        url = self.get_file_url(file_id)
+
+        request = urllib.request.Request(
+            url,
+            headers={"User-Agent": "Rubix"}
+        )
+
+        try:
+            with urllib.request.urlopen(
+                request,
+                timeout=self.timeout
+            ) as response:
+
+                if not save_as:
+                    content_type = response.headers.get(
+                        "Content-Type",
+                        ""
+                    ).split(";")[0]
+
+                    extension = (
+                        mimetypes.guess_extension(content_type)
+                        or ".bin"
+                    )
+
+                    save_as = f"{file_id}{extension}"
+
+                save_path = Path(save_as)
+
+                with save_path.open("wb") as output:
+                    while True:
+                        chunk = response.read(chunk_size)
+
+                        if not chunk:
+                            break
+
+                        output.write(chunk)
+
+        except urllib.error.HTTPError as exc:
+            raise NetworkError(
+                f"Download HTTP {exc.code}"
+            ) from exc
+
+        except (
+            urllib.error.URLError,
+            TimeoutError,
+            OSError
+        ) as exc:
+            raise NetworkError(
+                f"Download failed: {exc}"
+            ) from exc
+
+        return str(save_path)
 
     # -------------------------
     # HANDLERS
