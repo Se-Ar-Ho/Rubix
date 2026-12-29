@@ -158,6 +158,33 @@ class Message:
     def answer(self, text, **kwargs):
         return self.reply(text, **kwargs)
 
+    def edit(self, new_text):
+        """Edit this message's text."""
+
+        if not self.chat_id or not self.message_id:
+            raise ValueError(
+                "Cannot edit a message without chat_id and message_id."
+            )
+
+        return self.bot.edit_message_text(
+            chat_id=self.chat_id,
+            message_id=self.message_id,
+            text=new_text
+        )
+
+    def delete(self):
+        """Delete this message."""
+
+        if not self.chat_id or not self.message_id:
+            raise ValueError(
+                "Cannot delete a message without chat_id and message_id."
+            )
+
+        return self.bot.delete_message(
+            chat_id=self.chat_id,
+            message_id=self.message_id
+        )
+
     def __repr__(self):
         return (
             f"Message("
