@@ -3,6 +3,7 @@
 from .bot import Bot
 from .models import Message, Button, Keyboard, StartedEvent
 from .errors import RubixError, APIError, NetworkError
+from . import filters
 
 __version__ = "0.1.0-beta"
 
@@ -15,5 +16,6 @@ __all__ = [
     "RubixError",
     "APIError",
     "NetworkError",
+    "filters",
     "__version__",
 ]
