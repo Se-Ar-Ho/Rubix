@@ -8,7 +8,7 @@ import urllib.request
 from typing import Any, Callable, Dict, List, Optional
 
 from .errors import APIError, NetworkError
-from .models import Keyboard, Message
+from .models import Keyboard, Message, StartedEvent
 
 
 API_BASE = "https://botapi.rubika.ir/v3"
@@ -20,7 +20,7 @@ class Bot:
         self,
         token: str,
         *,
-        timeout: int = 20,
+        timeout: int = 30,
         base_url: str = API_BASE
     ):
         if not token or not isinstance(token, str):
@@ -30,28 +30,25 @@ class Bot:
         self.timeout = timeout
         self.base_url = base_url.rstrip("/")
 
-        self._handlers: List[Dict[str, Any]] = []
+        self._handlers = []
+        self._started_handlers = []
+        self._update_handlers = []
+
         self._running = False
-        self._offset_id: Optional[str] = None
+        self._offset_id = None
 
     # -------------------------
     # API REQUEST
     # -------------------------
 
-    def call(self, method: str, data=None):
-        if not isinstance(method, str) or not method:
-            raise ValueError("Invalid API method.")
-
-        if data is None:
-            data = {}
-
-        if not isinstance(data, dict):
+    def call(self, method, data=None):
+        if not isinstance(data, (dict, type(None))):
             raise TypeError("API data must be a dictionary.")
 
         url = f"{self.base_url}/{self.token}/{method}"
 
         body = json.dumps(
-            data,
+            data or {},
             ensure_ascii=False
         ).encode("utf-8")
 
@@ -99,40 +96,29 @@ class Bot:
 
         if not isinstance(result, dict):
             raise APIError(
-                "Unexpected API response format.",
-                response=result
+                "Unexpected API response.",
+                result
             )
 
-        status = result.get("status")
-
-        if status is not None and status != "OK":
-            message = (
-                result.get("dev_message")
-                or result.get("error_message")
-                or result.get("message")
-                or f"API request failed: {status}"
-            )
-
+        if result.get("status") == "ERROR":
             raise APIError(
-                message,
-                response=result,
-                status=status
+                result.get("error_message")
+                or result.get("dev_message")
+                or result.get("message")
+                or "API request failed.",
+                result
             )
 
         return result
 
     # -------------------------
-    # BASIC API METHODS
+    # API METHODS
     # -------------------------
 
     def get_me(self):
         return self.call("getMe")
 
-    def get_updates(
-        self,
-        offset_id=None,
-        limit=None
-    ):
+    def get_updates(self, offset_id=None, limit=None):
         params = {}
 
         if offset_id is not None:
@@ -188,12 +174,8 @@ class Bot:
     # HANDLERS
     # -------------------------
 
-    def on_message(
-        self,
-        *,
-        commands=None,
-        filters: Optional[Callable[[Message], bool]] = None
-    ):
+    def on_message(self, *, commands=None, filters=None):
+
         if isinstance(commands, str):
             commands = [commands]
 
@@ -219,8 +201,28 @@ class Bot:
     def on_command(self, command):
         return self.on_message(commands=command)
 
+    def on_started(self):
+
+        def decorator(function):
+            self._started_handlers.append(function)
+            return function
+
+        return decorator
+
+    def on_update(self, filters=None):
+
+        def decorator(function):
+            self._update_handlers.append({
+                "function": function,
+                "filters": filters
+            })
+
+            return function
+
+        return decorator
+
     # -------------------------
-    # UPDATE PROCESSING
+    # UPDATE HELPERS
     # -------------------------
 
     @staticmethod
@@ -230,10 +232,7 @@ class Bot:
 
         data = result.get("data", result)
 
-        if isinstance(data, dict):
-            return data
-
-        return {}
+        return data if isinstance(data, dict) else {}
 
     @classmethod
     def _updates_from(cls, result):
@@ -241,16 +240,48 @@ class Bot:
 
         updates = data.get("updates", [])
 
-        if isinstance(updates, list):
-            return updates
+        return updates if isinstance(updates, list) else []
 
-        return []
+    # -------------------------
+    # UPDATE DISPATCH
+    # -------------------------
 
     def _dispatch(self, update):
+
         if not isinstance(update, dict):
             return
 
-        if update.get("type") != "NewMessage":
+        # General update handlers
+        for handler in list(self._update_handlers):
+            predicate = handler["filters"]
+
+            try:
+                if predicate and not predicate(update):
+                    continue
+
+                handler["function"](update)
+
+            except Exception as exc:
+                print(f"[Rubix] Update handler error: {exc}")
+
+        update_type = update.get("type")
+
+        # StartedBot event
+        if update_type == "StartedBot":
+
+            event = StartedEvent(self, update)
+
+            for handler in list(self._started_handlers):
+                try:
+                    handler(event)
+
+                except Exception as exc:
+                    print(f"[Rubix] Started handler error: {exc}")
+
+            return
+
+        # NewMessage event
+        if update_type != "NewMessage":
             return
 
         raw = update.get("new_message")
@@ -261,26 +292,23 @@ class Bot:
         message = Message(
             self,
             raw,
-            chat_id=update.get("chat_id")
+            chat_id=update.get("chat_id"),
+            update=update
         )
 
         text = message.text.strip()
 
         for handler in list(self._handlers):
+
             commands = handler["commands"]
 
             if commands is not None:
                 parts = text.split()
 
-                if not parts:
+                if not parts or not parts[0].startswith("/"):
                     continue
 
-                first = parts[0]
-
-                if not first.startswith("/"):
-                    continue
-
-                command = first[1:].split("@", 1)[0]
+                command = parts[0][1:].split("@", 1)[0]
 
                 if command not in commands:
                     continue
@@ -289,20 +317,30 @@ class Bot:
 
             predicate = handler["filters"]
 
-            if predicate is not None:
-                try:
-                    if not predicate(message):
-                        continue
-
-                except Exception as exc:
-                    print(f"[Rubix] Filter error: {exc}")
+            try:
+                if predicate and not predicate(message):
                     continue
 
-            try:
                 handler["function"](message)
 
             except Exception as exc:
                 print(f"[Rubix] Handler error: {exc}")
+
+    # -------------------------
+    # PENDING UPDATES
+    # -------------------------
+
+    def skip_pending_updates(self, limit=100):
+        result = self.get_updates(limit=limit)
+
+        data = self._updates_data(result)
+
+        next_offset = data.get("next_offset_id")
+
+        if next_offset is not None:
+            self._offset_id = str(next_offset)
+
+        return len(self._updates_from(result))
 
     # -------------------------
     # POLLING
@@ -312,12 +350,25 @@ class Bot:
         self,
         *,
         poll_interval=1.0,
-        limit=100
+        limit=100,
+        skip_pending=False
     ):
+        if self._running:
+            raise RuntimeError("Rubix is already running.")
+
+        if skip_pending:
+            try:
+                count = self.skip_pending_updates(limit)
+                print(f"[Rubix] Skipped {count} pending updates.")
+
+            except (NetworkError, APIError) as exc:
+                print(f"[Rubix] Initial update error: {exc}")
+
         self._running = True
 
         try:
             while self._running:
+
                 try:
                     result = self.get_updates(
                         offset_id=self._offset_id,
@@ -340,6 +391,8 @@ class Bot:
 
                 except (NetworkError, APIError) as exc:
                     print(f"[Rubix] API error: {exc}")
+                    time.sleep(max(poll_interval, 1.0))
+                    continue
 
                 except KeyboardInterrupt:
                     break
