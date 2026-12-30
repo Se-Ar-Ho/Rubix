@@ -146,8 +146,8 @@ class Bot:
         **extra
     ):
         payload = {
-            "chat_id": str(chat_id),
-            "text": str(text),
+            "chat_id": chat_id,
+            "text": text,
             "disable_notification": disable_notification
         }
 
@@ -355,9 +355,9 @@ class Bot:
         chat_keypad_type="None"
     ):
         payload = {
-            "chat_id": str(chat_id),
-            "file_id": str(file_id),
-            "text": caption,
+            "chat_id": chat_id,
+            "file_id": file_id,
+            "text": str(caption),
             "disable_notification": disable_notification,
             "chat_keypad_type": chat_keypad_type
         }
