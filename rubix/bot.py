@@ -357,7 +357,7 @@ class Bot:
         payload = {
             "chat_id": chat_id,
             "file_id": file_id,
-            "text": str(caption),
+            "text": caption,
             "disable_notification": disable_notification,
             "chat_keypad_type": chat_keypad_type
         }
