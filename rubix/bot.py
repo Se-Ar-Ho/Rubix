@@ -1,8 +1,9 @@
+# File: Rubix-main/rubix/bot.py
+
 """Rubix Bot."""
 
 import json
 import mimetypes
-import os
 import time
 import uuid
 import urllib.error
@@ -18,6 +19,7 @@ API_BASE = "https://botapi.rubika.ir/v3"
 
 
 class Bot:
+    """Main Rubix bot client."""
 
     def __init__(
         self,
@@ -28,6 +30,12 @@ class Bot:
     ):
         if not token or not isinstance(token, str):
             raise ValueError("A valid bot token is required.")
+
+        if timeout <= 0:
+            raise ValueError("timeout must be greater than zero.")
+
+        if not isinstance(base_url, str) or not base_url.strip():
+            raise ValueError("A valid base_url is required.")
 
         self.token = token.strip()
         self.timeout = timeout
@@ -40,15 +48,30 @@ class Bot:
         self._running = False
         self._offset_id = None
 
-    # -------------------------
+    # --------------------------------------------------
     # API REQUEST
-    # -------------------------
+    # --------------------------------------------------
 
     def call(self, method, data=None):
-        if not isinstance(data, (dict, type(None))):
-            raise TypeError("API data must be a dictionary.")
+        """Send a request to the Rubika Bot API."""
 
-        url = f"{self.base_url}/{self.token}/{method}"
+        if not isinstance(method, str) or not method.strip():
+            raise ValueError(
+                "API method must be a non-empty string."
+            )
+
+        if not isinstance(data, (dict, type(None))):
+            raise TypeError(
+                "API data must be a dictionary."
+            )
+
+        method = method.strip()
+
+        url = (
+            f"{self.base_url}/"
+            f"{self.token}/"
+            f"{method}"
+        )
 
         body = json.dumps(
             data or {},
@@ -60,7 +83,8 @@ class Bot:
             data=body,
             headers={
                 "Content-Type": "application/json",
-                "Accept": "application/json"
+                "Accept": "application/json",
+                "User-Agent": "Rubix"
             },
             method="POST"
         )
@@ -70,7 +94,11 @@ class Bot:
                 request,
                 timeout=self.timeout
             ) as response:
-                raw = response.read().decode("utf-8")
+
+                raw = response.read().decode(
+                    "utf-8",
+                    errors="replace"
+                )
 
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(
@@ -100,28 +128,39 @@ class Bot:
         if not isinstance(result, dict):
             raise APIError(
                 "Unexpected API response.",
-                result
+                response=result
             )
 
-        if result.get("status") == "ERROR":
-            raise APIError(
+        status = result.get("status")
+
+        if status is not None and status != "OK":
+            message = (
                 result.get("error_message")
                 or result.get("dev_message")
                 or result.get("message")
-                or "API request failed.",
-                result
+                or f"API request failed: {status}"
+            )
+
+            raise APIError(
+                message,
+                response=result,
+                status=status
             )
 
         return result
 
-    # -------------------------
+    # --------------------------------------------------
     # BASIC API METHODS
-    # -------------------------
+    # --------------------------------------------------
 
     def get_me(self):
         return self.call("getMe")
 
-    def get_updates(self, offset_id=None, limit=None):
+    def get_updates(
+        self,
+        offset_id=None,
+        limit=None
+    ):
         params = {}
 
         if offset_id is not None:
@@ -130,7 +169,10 @@ class Bot:
         if limit is not None:
             params["limit"] = limit
 
-        return self.call("getUpdates", params)
+        return self.call(
+            "getUpdates",
+            params
+        )
 
     def send_message(
         self,
@@ -145,9 +187,15 @@ class Bot:
         disable_notification=False,
         **extra
     ):
+        if not chat_id:
+            raise ValueError("chat_id is required.")
+
+        if text is None:
+            raise ValueError("text is required.")
+
         payload = {
-            "chat_id": chat_id,
-            "text": text,
+            "chat_id": str(chat_id),
+            "text": str(text),
             "disable_notification": disable_notification
         }
 
@@ -167,28 +215,51 @@ class Bot:
             payload["chat_keypad_type"] = chat_keypad_type
 
         if reply_to_message_id is not None:
-            payload["reply_to_message_id"] = reply_to_message_id
+            payload["reply_to_message_id"] = str(
+                reply_to_message_id
+            )
 
         payload.update(extra)
 
-        return self.call("sendMessage", payload)
+        return self.call(
+            "sendMessage",
+            payload
+        )
 
-    def edit_message_text(self, chat_id, message_id, text):
+    def edit_message_text(
+        self,
+        chat_id,
+        message_id,
+        text,
+        **extra
+    ):
         if not chat_id or not message_id:
-            raise ValueError("chat_id and message_id are required.")
+            raise ValueError(
+                "chat_id and message_id are required."
+            )
+
+        payload = {
+            "chat_id": str(chat_id),
+            "message_id": str(message_id),
+            "text": str(text)
+        }
+
+        payload.update(extra)
 
         return self.call(
             "editMessageText",
-            {
-                "chat_id": str(chat_id),
-                "message_id": str(message_id),
-                "text": str(text)
-            }
+            payload
         )
 
-    def delete_message(self, chat_id, message_id):
+    def delete_message(
+        self,
+        chat_id,
+        message_id
+    ):
         if not chat_id or not message_id:
-            raise ValueError("chat_id and message_id are required.")
+            raise ValueError(
+                "chat_id and message_id are required."
+            )
 
         return self.call(
             "deleteMessage",
@@ -198,9 +269,9 @@ class Bot:
             }
         )
 
-    # -------------------------
+    # --------------------------------------------------
     # FILE UPLOAD
-    # -------------------------
+    # --------------------------------------------------
 
     def get_upload_url(self, media_type="File"):
         allowed = (
@@ -219,18 +290,28 @@ class Bot:
 
         result = self.call(
             "requestSendFile",
-            {"type": media_type}
+            {
+                "type": media_type
+            }
         )
 
-        url = result.get("data", {}).get("upload_url")
+        data = result.get("data")
 
-        if not url:
+        if not isinstance(data, dict):
             raise APIError(
-                "Upload URL was not returned by the API.",
-                result
+                "Invalid upload URL response.",
+                response=result
             )
 
-        return url
+        upload_url = data.get("upload_url")
+
+        if not upload_url:
+            raise APIError(
+                "Upload URL was not returned by the API.",
+                response=result
+            )
+
+        return upload_url
 
     def upload_media_file(
         self,
@@ -238,6 +319,11 @@ class Bot:
         path,
         file_name=None
     ):
+        """Upload a local file and return its file_id."""
+
+        if not isinstance(upload_url, str) or not upload_url:
+            raise ValueError("A valid upload URL is required.")
+
         path = Path(path)
 
         if not path.is_file():
@@ -246,6 +332,17 @@ class Bot:
             )
 
         file_name = file_name or path.name
+
+        if not isinstance(file_name, str) or not file_name.strip():
+            raise ValueError("A valid file name is required.")
+
+        file_name = (
+            file_name
+            .replace("\\", "_")
+            .replace('"', "_")
+            .replace("\r", "_")
+            .replace("\n", "_")
+        )
 
         boundary = "----Rubix" + uuid.uuid4().hex
 
@@ -278,7 +375,8 @@ class Bot:
                 "Content-Type": (
                     f"multipart/form-data; boundary={boundary}"
                 ),
-                "Content-Length": str(len(body))
+                "Content-Length": str(len(body)),
+                "User-Agent": "Rubix"
             },
             method="POST"
         )
@@ -288,13 +386,18 @@ class Bot:
                 request,
                 timeout=self.timeout
             ) as response:
-                raw = response.read().decode("utf-8")
+
+                raw = response.read().decode(
+                    "utf-8",
+                    errors="replace"
+                )
 
         except urllib.error.HTTPError as exc:
             detail = exc.read().decode(
                 "utf-8",
                 errors="replace"
             )
+
             raise NetworkError(
                 f"Upload HTTP {exc.code}: {detail}"
             ) from exc
@@ -310,6 +413,7 @@ class Bot:
 
         try:
             result = json.loads(raw)
+
         except json.JSONDecodeError as exc:
             raise APIError(
                 "Upload server returned invalid JSON."
@@ -318,29 +422,44 @@ class Bot:
         if not isinstance(result, dict):
             raise APIError(
                 "Unexpected upload response.",
-                result
+                response=result
             )
 
-        if result.get("status") == "ERROR":
+        status = result.get("status")
+
+        if status is not None and status != "OK":
+            message = (
+                result.get("error_message")
+                or result.get("dev_message")
+                or result.get("message")
+                or f"Upload failed: {status}"
+            )
+
             raise APIError(
-                result.get("message")
-                or "File upload failed.",
-                result
+                message,
+                response=result,
+                status=status
             )
 
-        file_id = result.get("data", {}).get("file_id")
+        data = result.get("data")
+
+        if not isinstance(data, dict):
+            data = {}
+
+        file_id = data.get("file_id")
 
         if not file_id:
             raise APIError(
                 "Upload response did not contain file_id.",
-                result
+                response=result,
+                status=status
             )
 
         return file_id
 
-    # -------------------------
+    # --------------------------------------------------
     # SEND UPLOADED FILE
-    # -------------------------
+    # --------------------------------------------------
 
     def _send_uploaded_file(
         self,
@@ -354,9 +473,15 @@ class Bot:
         chat_keypad=None,
         chat_keypad_type="None"
     ):
+        if not chat_id:
+            raise ValueError("chat_id is required.")
+
+        if not file_id:
+            raise ValueError("file_id is required.")
+
         payload = {
-            "chat_id": chat_id,
-            "file_id": file_id,
+            "chat_id": str(chat_id),
+            "file_id": str(file_id),
             "text": caption,
             "disable_notification": disable_notification,
             "chat_keypad_type": chat_keypad_type
@@ -376,7 +501,10 @@ class Bot:
                 reply_to_message_id
             )
 
-        return self.call("sendFile", payload)
+        return self.call(
+            "sendFile",
+            payload
+        )
 
     def send_file(
         self,
@@ -461,32 +589,47 @@ class Bot:
 
     def send_image(self, chat_id, path=None, **kwargs):
         return self._send_media(
-            "Image", chat_id, path, **kwargs
+            "Image",
+            chat_id,
+            path,
+            **kwargs
         )
 
     def send_video(self, chat_id, path=None, **kwargs):
         return self._send_media(
-            "Video", chat_id, path, **kwargs
+            "Video",
+            chat_id,
+            path,
+            **kwargs
         )
 
     def send_music(self, chat_id, path=None, **kwargs):
         return self._send_media(
-            "Music", chat_id, path, **kwargs
+            "Music",
+            chat_id,
+            path,
+            **kwargs
         )
 
     def send_voice(self, chat_id, path=None, **kwargs):
         return self._send_media(
-            "Voice", chat_id, path, **kwargs
+            "Voice",
+            chat_id,
+            path,
+            **kwargs
         )
 
     def send_gif(self, chat_id, path=None, **kwargs):
         return self._send_media(
-            "Gif", chat_id, path, **kwargs
+            "Gif",
+            chat_id,
+            path,
+            **kwargs
         )
 
-    # -------------------------
+    # --------------------------------------------------
     # FILE DOWNLOAD
-    # -------------------------
+    # --------------------------------------------------
 
     def get_file_url(self, file_id):
         if not file_id:
@@ -494,15 +637,25 @@ class Bot:
 
         result = self.call(
             "getFile",
-            {"file_id": str(file_id)}
+            {
+                "file_id": str(file_id)
+            }
         )
 
-        url = result.get("data", {}).get("download_url")
+        data = result.get("data")
+
+        if not isinstance(data, dict):
+            raise APIError(
+                "Invalid file response.",
+                response=result
+            )
+
+        url = data.get("download_url")
 
         if not url:
             raise APIError(
                 "Download URL was not returned by the API.",
-                result
+                response=result
             )
 
         return url
@@ -515,13 +668,17 @@ class Bot:
         chunk_size=1024 * 256
     ):
         if chunk_size <= 0:
-            raise ValueError("chunk_size must be greater than zero.")
+            raise ValueError(
+                "chunk_size must be greater than zero."
+            )
 
         url = self.get_file_url(file_id)
 
         request = urllib.request.Request(
             url,
-            headers={"User-Agent": "Rubix"}
+            headers={
+                "User-Agent": "Rubix"
+            }
         )
 
         try:
@@ -555,8 +712,13 @@ class Bot:
                         output.write(chunk)
 
         except urllib.error.HTTPError as exc:
+            detail = exc.read().decode(
+                "utf-8",
+                errors="replace"
+            )
+
             raise NetworkError(
-                f"Download HTTP {exc.code}"
+                f"Download HTTP {exc.code}: {detail}"
             ) from exc
 
         except (
@@ -570,20 +732,27 @@ class Bot:
 
         return str(save_path)
 
-    # -------------------------
+    # --------------------------------------------------
     # HANDLERS
-    # -------------------------
+    # --------------------------------------------------
 
-    def on_message(self, *, commands=None, filters=None):
-
+    def on_message(
+        self,
+        *,
+        commands=None,
+        filters=None
+    ):
         if isinstance(commands, str):
             commands = [commands]
 
         normalized = None
 
-        if commands:
+        if commands is not None:
             normalized = {
-                str(command).lstrip("/")
+                str(command)
+                .strip()
+                .lstrip("/")
+                .split("@", 1)[0]
                 for command in commands
             }
 
@@ -599,10 +768,11 @@ class Bot:
         return decorator
 
     def on_command(self, command):
-        return self.on_message(commands=command)
+        return self.on_message(
+            commands=command
+        )
 
     def on_started(self):
-
         def decorator(function):
             self._started_handlers.append(function)
             return function
@@ -610,7 +780,6 @@ class Bot:
         return decorator
 
     def on_update(self, filters=None):
-
         def decorator(function):
             self._update_handlers.append({
                 "function": function,
@@ -621,9 +790,9 @@ class Bot:
 
         return decorator
 
-    # -------------------------
+    # --------------------------------------------------
     # UPDATE HELPERS
-    # -------------------------
+    # --------------------------------------------------
 
     @staticmethod
     def _updates_data(result):
@@ -642,14 +811,15 @@ class Bot:
 
         return updates if isinstance(updates, list) else []
 
-    # -------------------------
+    # --------------------------------------------------
     # UPDATE DISPATCH
-    # -------------------------
+    # --------------------------------------------------
 
     def _dispatch(self, update):
-
         if not isinstance(update, dict):
             return
+
+        # General update handlers
 
         for handler in list(self._update_handlers):
             predicate = handler["filters"]
@@ -661,22 +831,32 @@ class Bot:
                 handler["function"](update)
 
             except Exception as exc:
-                print(f"[Rubix] Update handler error: {exc}")
+                print(
+                    f"[Rubix] Update handler error: {exc}"
+                )
 
         update_type = update.get("type")
 
-        if update_type == "StartedBot":
+        # StartedBot
 
-            event = StartedEvent(self, update)
+        if update_type == "StartedBot":
+            event = StartedEvent(
+                self,
+                update
+            )
 
             for handler in list(self._started_handlers):
                 try:
                     handler(event)
 
                 except Exception as exc:
-                    print(f"[Rubix] Started handler error: {exc}")
+                    print(
+                        f"[Rubix] Started handler error: {exc}"
+                    )
 
             return
+
+        # NewMessage
 
         if update_type != "NewMessage":
             return
@@ -696,18 +876,25 @@ class Bot:
         text = message.text.strip()
 
         for handler in list(self._handlers):
-
             commands = handler["commands"]
 
             if commands is not None:
                 parts = text.split()
 
-                if not parts or not parts[0].startswith("/"):
+                if not parts:
                     continue
 
-                command = parts[0][1:].split("@", 1)[0]
+                first = parts[0]
 
-                if command not in commands:
+                if not first.startswith("/"):
+                    continue
+
+                command_name = (
+                    first[1:]
+                    .split("@", 1)[0]
+                )
+
+                if command_name not in commands:
                     continue
 
                 message.args = parts[1:]
@@ -721,14 +908,18 @@ class Bot:
                 handler["function"](message)
 
             except Exception as exc:
-                print(f"[Rubix] Handler error: {exc}")
+                print(
+                    f"[Rubix] Handler error: {exc}"
+                )
 
-    # -------------------------
+    # --------------------------------------------------
     # PENDING UPDATES
-    # -------------------------
+    # --------------------------------------------------
 
     def skip_pending_updates(self, limit=100):
-        result = self.get_updates(limit=limit)
+        result = self.get_updates(
+            limit=limit
+        )
 
         data = self._updates_data(result)
 
@@ -737,11 +928,13 @@ class Bot:
         if next_offset is not None:
             self._offset_id = str(next_offset)
 
-        return len(self._updates_from(result))
+        return len(
+            self._updates_from(result)
+        )
 
-    # -------------------------
+    # --------------------------------------------------
     # POLLING
-    # -------------------------
+    # --------------------------------------------------
 
     def run(
         self,
@@ -751,21 +944,34 @@ class Bot:
         skip_pending=False
     ):
         if self._running:
-            raise RuntimeError("Rubix is already running.")
+            raise RuntimeError(
+                "Rubix is already running."
+            )
+
+        if poll_interval < 0:
+            raise ValueError(
+                "poll_interval cannot be negative."
+            )
 
         if skip_pending:
             try:
-                count = self.skip_pending_updates(limit)
-                print(f"[Rubix] Skipped {count} pending updates.")
+                count = self.skip_pending_updates(
+                    limit
+                )
+
+                print(
+                    f"[Rubix] Skipped {count} pending updates."
+                )
 
             except (NetworkError, APIError) as exc:
-                print(f"[Rubix] Initial update error: {exc}")
+                print(
+                    f"[Rubix] Initial update error: {exc}"
+                )
 
         self._running = True
 
         try:
             while self._running:
-
                 try:
                     result = self.get_updates(
                         offset_id=self._offset_id,
@@ -781,21 +987,33 @@ class Bot:
 
                         self._dispatch(update)
 
-                    next_offset = data.get("next_offset_id")
+                    next_offset = data.get(
+                        "next_offset_id"
+                    )
 
                     if next_offset is not None:
-                        self._offset_id = str(next_offset)
+                        self._offset_id = str(
+                            next_offset
+                        )
 
                 except (NetworkError, APIError) as exc:
-                    print(f"[Rubix] API error: {exc}")
-                    time.sleep(max(poll_interval, 1.0))
+                    print(
+                        f"[Rubix] API error: {exc}"
+                    )
+
+                    time.sleep(
+                        max(poll_interval, 1.0)
+                    )
+
                     continue
 
                 except KeyboardInterrupt:
                     break
 
                 if self._running:
-                    time.sleep(max(0.0, poll_interval))
+                    time.sleep(
+                        max(0.0, poll_interval)
+                    )
 
         finally:
             self._running = False
